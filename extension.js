@@ -92,7 +92,7 @@ export default class MicIndicatorVisibilityManagerExtension extends Extension {
         this.settings.connect('changed::ignored-properties', () => this.input._maybeShowInput())
     }
 
-    enable() {
+    _enable() {
         const extensionSettings = this.settings;
         this.input = Main.panel.statusArea.quickSettings._volumeInput._input;
 
@@ -139,6 +139,23 @@ export default class MicIndicatorVisibilityManagerExtension extends Extension {
         this.input._maybeShowInput();
 
         console.log("Enabled Mic Indicator")
+    }
+
+   _queueEnable() {
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            if (!Main.panel.statusArea.quickSettings._volumeInput)
+                return GLib.SOURCE_CONTINUE;
+
+            this._enable();
+            return GLib.SOURCE_REMOVE;
+        });
+   }
+
+    enable() {
+        if (Main.panel.statusArea.quickSettings._volumeInput)
+            this._enable();
+        else
+            this._queueEnable();
     }
 
     disable() {
