@@ -14,7 +14,7 @@ import GLib from 'gi://GLib'
  * dbus implementation is possible too, but i'm too lazy for that.
  */
 function getSourceOutputsFromCLI() {
-    let [success, stdout] = GLib.spawn_command_line_sync('pactl list source-outputs');
+    let [success, stdout] = GLib.spawn_command_line_sync('env LANG=C pactl list source-outputs');
     if (!success) {
         throw new Error("Failed to call 'pactl' from cli. Is 'pactl' installed?")
         return [];
@@ -83,18 +83,18 @@ export default class MicIndicatorVisibilityManagerExtension extends Extension {
     settings;
     input;
     originalMaybeShowInput;
-
-    constructor(metadata) {
-        super(metadata);
-        this.settings = this.getSettings();
-        this.settings.connect('changed::show-virtual-sources', () => this.input._maybeShowInput())
-        this.settings.connect('changed::skipped-apps', () => this.input._maybeShowInput())
-        this.settings.connect('changed::ignored-properties', () => this.input._maybeShowInput())
-    }
+    _settingsSignalIds = [];
 
     enable() {
+        this.settings = this.getSettings();
         const extensionSettings = this.settings;
         this.input = Main.panel.statusArea.quickSettings._volumeInput._input;
+
+        this._settingsSignalIds = [
+            this.settings.connect('changed::show-virtual-sources', () => this.input._maybeShowInput()),
+            this.settings.connect('changed::skipped-apps', () => this.input._maybeShowInput()),
+            this.settings.connect('changed::ignored-properties', () => this.input._maybeShowInput()),
+        ];
 
         this.originalMaybeShowInput = this.input._maybeShowInput
 
@@ -102,15 +102,10 @@ export default class MicIndicatorVisibilityManagerExtension extends Extension {
             let showInput = false;
             if (this._stream) {
                 const sourceOutputs = getSourceOutputsFromCLI()
+
+                // Apply skipped-apps and ignored-properties filters (always active)
                 const sourceOutputsFiltered = sourceOutputs
                     .filter(output => {
-                        // Check virtual sources setting
-                        if (!extensionSettings.get_boolean('show-virtual-sources')) {
-                            if (output.properties['node.virtual'] === 'true') {
-                                return false;
-                            }
-                        }
-
                         // Check skipped apps
                         if (extensionSettings.get_strv('skipped-apps')
                             .includes(output.properties['application.id'])) {
@@ -129,7 +124,16 @@ export default class MicIndicatorVisibilityManagerExtension extends Extension {
                         return true;
                     });
 
-                showInput = sourceOutputsFiltered.length > 0;
+                if (!extensionSettings.get_boolean('show-virtual-sources')) {
+                    // Only hide the indicator if every remaining source output is virtual.
+                    // If at least one non-virtual source is active (e.g. Discord alongside a
+                    // virtual loopback device), the indicator should still be shown.
+                    const nonVirtualOutputs = sourceOutputsFiltered
+                        .filter(output => output.properties['node.virtual'] !== 'true');
+                    showInput = nonVirtualOutputs.length > 0;
+                } else {
+                    showInput = sourceOutputsFiltered.length > 0;
+                }
             }
 
             this._showInput = showInput;
@@ -142,6 +146,11 @@ export default class MicIndicatorVisibilityManagerExtension extends Extension {
     }
 
     disable() {
+        for (const id of this._settingsSignalIds) {
+            this.settings.disconnect(id);
+        }
+        this._settingsSignalIds = [];
+
         this.input._maybeShowInput = this.originalMaybeShowInput;
         this.input._maybeShowInput();
 
